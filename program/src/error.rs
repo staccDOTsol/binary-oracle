@@ -56,6 +56,21 @@ pub enum PoolError {
     /// No decision has been made yet
     #[error("No decision has been made yet")]
     NoDecisionMadeYet,
+    /// Invalid oracle feed account
+    #[error("Invalid oracle feed account")]
+    InvalidOracleFeed,
+    /// Oracle feed is stale
+    #[error("Oracle feed data is stale")]
+    StaleOracleFeed,
+    /// Oracle resolution time not reached
+    #[error("Oracle resolution time not reached")]
+    OracleResolutionTimeNotReached,
+    /// Pool is not oracle based
+    #[error("Pool is not oracle based")]
+    NotOracleBased,
+    /// Oracle already resolved
+    #[error("Oracle has already resolved this pool")]
+    OracleAlreadyResolved,
 }
 
 impl From<PoolError> for ProgramError {
@@ -96,6 +111,11 @@ impl PrintProgramError for PoolError {
             }
             PoolError::InvalidSlotForDeposit => msg!("Deposit can't be made in current slot"),
             PoolError::NoDecisionMadeYet => msg!("Error: No decision has been made yet"),
+            PoolError::InvalidOracleFeed => msg!("Error: Invalid oracle feed account"),
+            PoolError::StaleOracleFeed => msg!("Error: Oracle feed data is stale"),
+            PoolError::OracleResolutionTimeNotReached => msg!("Error: Oracle resolution time not reached"),
+            PoolError::NotOracleBased => msg!("Error: Pool is not oracle based"),
+            PoolError::OracleAlreadyResolved => msg!("Error: Oracle has already resolved this pool"),
         }
     }
 }

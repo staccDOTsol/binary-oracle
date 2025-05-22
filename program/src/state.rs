@@ -10,6 +10,20 @@ pub const UNINITIALIZED_VERSION: u8 = 0;
 /// Initialized pool version
 pub const POOL_VERSION: u8 = 1;
 
+/// Oracle status with price deviation information
+#[derive(BorshSerialize, BorshDeserialize, PartialEq, Debug, Clone)]
+pub struct OracleStatus {
+    /// Current oracle value
+    pub current_value: f64,
+    /// Initial oracle value at pool creation
+    pub initial_value: f64,
+    /// Target change amount
+    pub target_change_amount: f64,
+    /// Current deviation percentage (0-100)
+    /// 0 means no movement towards target, 100 means reached or exceeded target
+    pub deviation_percentage: f64,
+}
+
 /// Program states.
 #[repr(C)]
 #[derive(BorshSerialize, BorshDeserialize, PartialEq, Debug, Clone)]
@@ -43,6 +57,18 @@ pub struct Pool {
 
     /// decision status
     pub decision: Decision,
+
+    /// oracle feed pubkey (optional)
+    pub oracle_feed: Option<Pubkey>,
+
+    /// baseline value from oracle at initialization time
+    pub oracle_init_value: Option<f64>,
+
+    /// oracle value threshold amount to change by
+    pub oracle_change_amount: Option<f64>,
+
+    /// oracle resolution timestamp
+    pub oracle_resolution_timestamp: Option<i64>,
 }
 
 /// Decision status
@@ -58,7 +84,7 @@ pub enum Decision {
 
 impl Pool {
     /// Length serialized data
-    pub const LEN: usize = 179;
+    pub const LEN: usize = 300; // Increased to accommodate new fields
 
     /// Check if Pool already initialized
     pub fn is_initialized(&self) -> bool {
@@ -83,6 +109,10 @@ mod test {
             mint_end_slot: 433,
             decide_end_slot: 5546,
             decision: Decision::Fail,
+            oracle_feed: None,
+            oracle_init_value: None,
+            oracle_change_amount: None,
+            oracle_resolution_timestamp: None,
         };
 
         let packed = borsh::to_vec(&p).unwrap();

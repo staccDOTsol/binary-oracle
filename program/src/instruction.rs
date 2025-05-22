@@ -23,6 +23,20 @@ pub struct InitArgs {
     pub bump_seed: u8,
 }
 
+/// Initialize oracle-based pool arguments
+#[repr(C)]
+#[derive(BorshSerialize, BorshDeserialize, PartialEq, Debug, Clone)]
+pub struct InitOracleArgs {
+    /// mint end slot
+    pub mint_end_slot: Slot,
+    /// decide end unix timestamp
+    pub resolution_unix_timestamp: i64,
+    /// authority nonce
+    pub bump_seed: u8,
+    /// oracle change amount to determine pass/fail
+    pub oracle_change_amount: f64,
+}
+
 /// Instruction definition
 #[derive(BorshSerialize, BorshDeserialize, PartialEq, Debug, Clone)]
 pub enum PoolInstruction {
@@ -65,6 +79,11 @@ pub enum PoolInstruction {
     ///   Pass tokens convert 1:1 to the deposit token iff decision is set to
     ///     Some(true) AND current slot is > decide_end_slot.
     ///
+    ///   For oracle-based pools after mint_end_slot, token prices are determined 
+    ///   by the oracle deviation from target:
+    ///   - PASS tokens increase in value as oracle approaches target (0-100%)
+    ///   - FAIL tokens decrease in value as oracle approaches target (100-0%)
+    ///
     ///   0. `[]` Pool
     ///   1. `[]` Authority
     ///   2. `[s]` User transfer authority
@@ -76,6 +95,7 @@ pub enum PoolInstruction {
     ///   8. `[w]` Deposit DESTINATION Account
     ///   9. `[]` Sysvar Clock
     ///   10. `[]` Token program id
+    ///   11. `[]` (Optional) Oracle Feed account (required for oracle-based dynamic pricing)
     Withdraw(u64),
 
     ///  Trigger the decision.
@@ -85,6 +105,35 @@ pub enum PoolInstruction {
     ///   1. `[s]` Decider pubkey
     ///   2. `[]` Sysvar Clock
     Decide(bool),
+
+    /// Initializes a new binary oracle pair pool using Switchboard oracle for resolution.
+    ///
+    ///   0. `[w]` Pool account.
+    ///   1. `[]` Authority
+    ///   2. `[]` Oracle Feed account (Switchboard Aggregator)
+    ///   3. `[]` Deposit currency SPL Token mint. Must be initialized.
+    ///   4. `[w]` Deposit token account. Should not be initialized
+    ///   5. `[w]` Token Pass mint. Should not be initialized
+    ///   6. `[w]` Token Fail mint. Should not be initialized
+    ///   7. `[]` Rent sysvar
+    ///   8. `[]` Token program id
+    ///   9. `[]` Clock sysvar
+    InitPoolWithOracle(InitOracleArgs),
+
+    ///  Resolve the pool using Oracle data.
+    ///  Call succeeds if current timestamp > resolution_unix_timestamp
+    ///   0. `[w]` Pool
+    ///   1. `[]` Authority
+    ///   2. `[]` Oracle Feed account (Switchboard Aggregator)
+    ///   3. `[]` Clock sysvar
+    ResolvePoolWithOracle,
+
+    ///  Get the current oracle status for price calculation.
+    ///  This does not resolve the pool but provides the current deviation
+    ///   0. `[]` Pool
+    ///   1. `[]` Oracle Feed account (Switchboard Aggregator)
+    ///   2. `[]` Clock sysvar
+    GetOracleStatus,
 }
 
 /// Create `InitPool` instruction
@@ -113,6 +162,41 @@ pub fn init_pool(
         AccountMeta::new(*token_fail_mint, false),
         AccountMeta::new_readonly(sysvar::rent::id(), false),
         AccountMeta::new_readonly(*token_program_id, false),
+    ];
+    Ok(Instruction {
+        program_id: *program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Create `InitPoolWithOracle` instruction
+#[allow(clippy::too_many_arguments)]
+pub fn init_pool_with_oracle(
+    program_id: &Pubkey,
+    pool: &Pubkey,
+    authority: &Pubkey,
+    oracle_feed: &Pubkey,
+    deposit_token_mint: &Pubkey,
+    deposit_account: &Pubkey,
+    token_pass_mint: &Pubkey,
+    token_fail_mint: &Pubkey,
+    token_program_id: &Pubkey,
+    init_args: InitOracleArgs,
+) -> Result<Instruction, ProgramError> {
+    let init_data = PoolInstruction::InitPoolWithOracle(init_args);
+    let data = borsh::to_vec(&init_data)?;
+    let accounts = vec![
+        AccountMeta::new(*pool, false),
+        AccountMeta::new_readonly(*authority, false),
+        AccountMeta::new_readonly(*oracle_feed, false),
+        AccountMeta::new_readonly(*deposit_token_mint, false),
+        AccountMeta::new(*deposit_account, false),
+        AccountMeta::new(*token_pass_mint, false),
+        AccountMeta::new(*token_fail_mint, false),
+        AccountMeta::new_readonly(sysvar::rent::id(), false),
+        AccountMeta::new_readonly(*token_program_id, false),
+        AccountMeta::new_readonly(sysvar::clock::id(), false),
     ];
     Ok(Instruction {
         program_id: *program_id,
@@ -178,10 +262,11 @@ pub fn withdraw(
     user_token_destination_account: &Pubkey,
     token_program_id: &Pubkey,
     amount: u64,
+    oracle_feed: Option<&Pubkey>,  // Optional oracle feed for dynamic pricing
 ) -> Result<Instruction, ProgramError> {
     let init_data = PoolInstruction::Withdraw(amount);
     let data = borsh::to_vec(&init_data)?;
-    let accounts = vec![
+    let mut accounts = vec![
         AccountMeta::new_readonly(*pool, false),
         AccountMeta::new_readonly(*authority, false),
         AccountMeta::new_readonly(
@@ -197,6 +282,11 @@ pub fn withdraw(
         AccountMeta::new_readonly(sysvar::clock::id(), false),
         AccountMeta::new_readonly(*token_program_id, false),
     ];
+    
+    // Add oracle feed account if provided
+    if let Some(feed) = oracle_feed {
+        accounts.push(AccountMeta::new_readonly(*feed, false));
+    }
     Ok(Instruction {
         program_id: *program_id,
         accounts,
@@ -216,6 +306,47 @@ pub fn decide(
     let accounts = vec![
         AccountMeta::new(*pool, false),
         AccountMeta::new_readonly(*decider, true),
+        AccountMeta::new_readonly(sysvar::clock::id(), false),
+    ];
+    Ok(Instruction {
+        program_id: *program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Create `ResolvePoolWithOracle` instruction
+pub fn resolve_pool_with_oracle(
+    program_id: &Pubkey,
+    pool: &Pubkey,
+    authority: &Pubkey,
+    oracle_feed: &Pubkey,
+) -> Result<Instruction, ProgramError> {
+    let init_data = PoolInstruction::ResolvePoolWithOracle;
+    let data = borsh::to_vec(&init_data)?;
+    let accounts = vec![
+        AccountMeta::new(*pool, false),
+        AccountMeta::new_readonly(*authority, false),
+        AccountMeta::new_readonly(*oracle_feed, false),
+        AccountMeta::new_readonly(sysvar::clock::id(), false),
+    ];
+    Ok(Instruction {
+        program_id: *program_id,
+        accounts,
+        data,
+    })
+}
+
+/// Create `GetOracleStatus` instruction
+pub fn get_oracle_status(
+    program_id: &Pubkey,
+    pool: &Pubkey,
+    oracle_feed: &Pubkey,
+) -> Result<Instruction, ProgramError> {
+    let data = borsh::to_vec(&PoolInstruction::GetOracleStatus)?;
+    let accounts = vec![
+        AccountMeta::new(*pool, false),
+        AccountMeta::new_readonly(*oracle_feed, false),
         AccountMeta::new_readonly(sysvar::clock::id(), false),
     ];
     Ok(Instruction {
